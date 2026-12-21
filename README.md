@@ -1,7 +1,7 @@
 # Notifications
 
 An optional module for [Modularnost Panel](https://github.com/modularnost/panel).
-The module queues matching events in SQLite. Delivery is still in development.
+The module queues matching events in SQLite. Channel adapters are still in development.
 The admin page shows current grants and warns about gaps in event history.
 Requires the
 [Contract 4 event API](https://github.com/modularnost/panel/blob/main/docs/modules.md#module-events)
@@ -37,3 +37,24 @@ with fewer than 64 events. Events arriving during this initial scan can also
 be skipped. Restarts resume from the cursor in `/data/notifications.db`.
 If the cursor expires, the module records a persistent warning and processes
 all remaining history. Removing the volume resets the cursor and loses queued jobs.
+
+## Delivery
+
+Four workers process independent recipients. Jobs for the same rule and
+destination run in event order. Each attempt uses current grants and settings.
+Until an adapter is available, its jobs wait in the queue.
+
+The retry count excludes the first attempt. Temporary errors and timeouts
+back off from 1 second to 256 seconds, respecting longer provider delays.
+Permanent failures stop immediately. A successful send starts the configured
+cooldown for that rule and destination.
+
+A timeout can mean the recipient already received the message. Retries and
+manual resends can therefore duplicate it. After a restart, interrupted sends
+are marked failed with an unknown outcome. Preparation resumes automatically.
+
+The admin page shows up to ten results or scheduled retries, without event
+bodies or provider responses. SQLite retains the last 1,000 completed jobs,
+including their original events for resend. Protect the data volume accordingly.
+Resend requeues the selected job with a fresh attempt count and bypasses
+cooldown. It still checks the current rule and permissions.
