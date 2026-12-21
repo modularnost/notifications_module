@@ -1,0 +1,41 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: "1.26.12"
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Container smoke test
+        shell: bash
+        run: |
+          set -eu
+          docker build -t notifications-smoke .
+          docker volume create notifications-smoke-data
+          trap 'docker rm -f notifications-smoke >/dev/null 2>&1 || true; docker volume rm notifications-smoke-data >/dev/null 2>&1 || true' EXIT
+          start() {
+            docker run -d --name notifications-smoke -v notifications-smoke-data:/data notifications-smoke
+            for i in $(seq 1 30); do
+              if docker exec notifications-smoke wget -qO- http://127.0.0.1:8080/health; then return; fi
+              sleep 1
+            done
+            docker logs notifications-smoke
+            return 1
+          }
+          start
+          docker exec notifications-smoke wget -qO- http://127.0.0.1:8080/manifest | jq -e '.contract == 4 and .name == "notifications" and (.version | type == "string")'
+          docker exec notifications-smoke sh -c 'echo persistent > /data/smoke'
+          docker rm -f notifications-smoke
+          start
+          docker exec notifications-smoke grep -qx persistent /data/smoke

@@ -1,0 +1,25 @@
+# Set NOTIFICATIONS_NODE to the hostname that owns the local data volume.
+services:
+  module:
+    image: "${NOTIFICATIONS_IMAGE:-notifications:dev}"
+    networks: [panelnet]
+    volumes:
+      - notifications_data:/data
+    environment:
+      PANEL_CORE_URL: "${PANEL_CORE_URL:-http://panel:8080}"
+      PANEL_MODULE_NAME: notifications
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - "node.hostname == ${NOTIFICATIONS_NODE:?Set NOTIFICATIONS_NODE to the data node hostname}"
+      labels:
+        panel.module: notifications
+
+networks:
+  panelnet:
+    name: "${PANEL_NETWORK:-panelnet}"
+    external: true
+
+volumes:
+  notifications_data:
