@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strings"
 )
 
 const settingsVersion = 1
@@ -22,10 +23,13 @@ type Settings struct {
 
 // Secret is a panel key. Passwords and webhook URLs never belong in Settings.
 type Channel struct {
-	ID     string `json:"id,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Secret string `json:"secret,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Secret  string `json:"secret,omitempty"`
+	Method  string `json:"method,omitempty"`
+	From    string `json:"from,omitempty"`
+	Subject string `json:"subject,omitempty"`
 }
 type Destination struct {
 	ID      string `json:"id,omitempty"`
@@ -110,6 +114,12 @@ func (s Settings) validate() error {
 	kinds := make(map[string]string, len(s.Channels))
 	for _, c := range s.Channels {
 		kinds[c.ID] = c.Kind
+		if c.Kind == "webhook" && !hookMethod(c.Method) {
+			return errInvalid
+		}
+		if c.Kind == "smtp" && (c.From != "" && !mailbox(c.From) || strings.ContainsAny(c.Subject, "\r\n\x00") || len(c.Subject) > 250) {
+			return errInvalid
+		}
 		if c.Kind == "" {
 			return errInvalid
 		}
@@ -125,6 +135,14 @@ func (s Settings) validate() error {
 			return errInvalid
 		}
 		switch kinds[d.Channel] {
+		case "smtp":
+			if d.Target != "" && !mailbox(d.Target) {
+				return errInvalid
+			}
+		case "webhook":
+			if d.Target != "" {
+				return errInvalid
+			}
 		case "telegram":
 			if d.Topic < 0 || d.Target != "" && !chatID.MatchString(d.Target) {
 				return errInvalid

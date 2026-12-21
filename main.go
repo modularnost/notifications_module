@@ -42,7 +42,7 @@ func main() {
 	defer db.Close()
 	worker := &poller{db: db, store: newSettingsStore(envOr("PANEL_CORE_URL", "http://panel:8080"), envOr("PANEL_MODULE_NAME", "notifications"))}
 	go worker.run(context.Background())
-	pool := deliveryPool{poller: worker, adapters: chatAdapters(worker.store, nil), timeout: 15 * time.Second}
+	pool := deliveryPool{poller: worker, adapters: adapters(worker.store), timeout: 15 * time.Second}
 	pool.run(context.Background())
 	port := envOr("PORT", "8080")
 	srv := &http.Server{

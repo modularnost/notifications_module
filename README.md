@@ -1,7 +1,8 @@
 # Notifications
 
 An optional module for [Modularnost Panel](https://github.com/modularnost/panel).
-The module queues matching events in SQLite and delivers to Telegram and Discord.
+The module queues matching events in SQLite and delivers to Telegram, Discord,
+SMTP and HTTPS webhooks.
 The admin page shows current grants and warns about gaps in event history.
 Requires the
 [Contract 4 event API](https://github.com/modularnost/panel/blob/main/docs/modules.md#module-events)
@@ -73,3 +74,38 @@ Telegram uses HTML mode. Discord disables mentions. The signed admin action
 `POST /action/test` accepts `{"destination":"ops"}` and sends one fixed test
 message to that saved destination without adding a job or starting cooldown.
 The configuration screens are still in development.
+
+## SMTP and webhooks
+
+Both use public destinations only. Each new connection checks all resolved
+addresses and verifies the server certificate against the original hostname.
+Private networks, loopback and link-local addresses are blocked. The network
+timeout is 10 seconds. Keep each connection's secret in panel secrets.
+
+### SMTP
+
+Set channel kind to `smtp`, `from` to a bare sender address and optionally
+`subject`. Use a bare recipient address as the destination `target`. Messages
+use UTF-8 plain text. The secret is a JSON string containing the connection
+details, for example
+
+```json
+{"host":"smtp.example.com","port":587,"starttls":true,"username":"alerts","password":"<password>"}
+```
+
+With `starttls: true`, the server must offer STARTTLS. Otherwise TLS starts
+immediately, typically on port 465. Authentication uses PLAIN inside TLS.
+
+### HTTPS webhook
+
+Set kind to `webhook` and leave the destination `target` empty. The channel
+`method` defaults to POST and also accepts PUT, PATCH and DELETE. Put the URL
+and optional headers together in one panel secret, for example
+
+```json
+{"url":"https://example.com/notify","headers":{"Authorization":"Bearer <token>","X-Team":"ops"}}
+```
+
+Use a JSON template such as `{"message":"{{data.status}}"}`. The module sets
+`Content-Type: application/json`, ignores redirects and reads at most 64 KiB
+of response body. Test delivery sends a fixed JSON object with a `message` field.
