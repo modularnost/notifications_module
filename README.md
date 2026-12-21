@@ -1,7 +1,7 @@
 # Notifications
 
 An optional module for [Modularnost Panel](https://github.com/modularnost/panel).
-The module queues matching events in SQLite. Channel adapters are still in development.
+The module queues matching events in SQLite and delivers to Telegram and Discord.
 The admin page shows current grants and warns about gaps in event history.
 Requires the
 [Contract 4 event API](https://github.com/modularnost/panel/blob/main/docs/modules.md#module-events)
@@ -58,3 +58,18 @@ bodies or provider responses. SQLite retains the last 1,000 completed jobs,
 including their original events for resend. Protect the data volume accordingly.
 Resend requeues the selected job with a fresh attempt count and bypasses
 cooldown. It still checks the current rule and permissions.
+
+## Chat channels
+
+Create one channel per bot or webhook. Store credentials in panel secrets.
+Several destinations can reference the same channel.
+
+| Kind | Secret | Destination |
+| --- | --- | --- |
+| `telegram` | Bot token | `target` is a numeric chat ID or `@username`. Optional `topic` is a positive integer. |
+| `discord` | HTTPS webhook URL on `discord.com` | Leave `target` empty for the webhook channel or use a numeric thread ID. |
+
+Telegram uses HTML mode. Discord disables mentions. The signed admin action
+`POST /action/test` accepts `{"destination":"ops"}` and sends one fixed test
+message to that saved destination without adding a job or starting cooldown.
+The configuration screens are still in development.

@@ -42,12 +42,12 @@ func main() {
 	defer db.Close()
 	worker := &poller{db: db, store: newSettingsStore(envOr("PANEL_CORE_URL", "http://panel:8080"), envOr("PANEL_MODULE_NAME", "notifications"))}
 	go worker.run(context.Background())
-	pool := deliveryPool{poller: worker, adapters: map[string]sender{}, timeout: 15 * time.Second}
+	pool := deliveryPool{poller: worker, adapters: chatAdapters(worker.store, nil), timeout: 15 * time.Second}
 	pool.run(context.Background())
 	port := envOr("PORT", "8080")
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           worker.handler(),
+		Handler:           pool.routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -55,6 +55,13 @@ func main() {
 		MaxHeaderBytes:    32768,
 	}
 	log.Fatal(srv.ListenAndServe())
+}
+
+func (pool *deliveryPool) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /action/test", pool.testSend)
+	mux.Handle("/", pool.handler())
+	return mux
 }
 
 func (p *poller) handler() http.Handler {
