@@ -30,7 +30,7 @@ func signed(token, role string, offset int64) *http.Request {
 
 func TestManifest(t *testing.T) {
 	w := httptest.NewRecorder()
-	newServer("", "notifications").ServeHTTP(w, httptest.NewRequest("GET", "/manifest", nil))
+	(&poller{store: newSettingsStore("", "notifications")}).handler().ServeHTTP(w, httptest.NewRequest("GET", "/manifest", nil))
 	var m struct {
 		Name, Version string
 		Contract      int
@@ -71,7 +71,7 @@ func TestAdminAccess(t *testing.T) {
 		fmt.Fprintf(w, "{\"id\":\"notifications\",\"contract\":4,\"permissions\":{\"granted\":%s}}", grants)
 	}))
 	defer core.Close()
-	h := newServer(core.URL, "notifications")
+	h := (&poller{store: newSettingsStore(core.URL, "notifications")}).handler()
 	check := func(r *http.Request, status int, want string) {
 		t.Helper()
 		w := httptest.NewRecorder()

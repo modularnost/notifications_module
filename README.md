@@ -1,8 +1,9 @@
 # Notifications
 
 An optional module for [Modularnost Panel](https://github.com/modularnost/panel).
-The admin page shows current grants. Event processing and delivery are
-still in development. Requires the
+The module queues matching events in SQLite. Delivery is still in development.
+The admin page shows current grants and warns about gaps in event history.
+Requires the
 [Contract 4 event API](https://github.com/modularnost/panel/blob/main/docs/modules.md#module-events)
 introduced after Panel 0.14.0.
 
@@ -30,3 +31,9 @@ docker stack deploy --resolve-image never -c stack.yml notifications
 In **Modules**, approve `event:read` and open **Notifications** as an admin.
 Optional `service:read` covers deployment events. Keep one replica on the
 same node. The service runs as UID 10001 without a Docker socket.
+
+On first access the module skips existing history through the first page
+with fewer than 64 events. Events arriving during this initial scan can also
+be skipped. Restarts resume from the cursor in `/data/notifications.db`.
+If the cursor expires, the module records a persistent warning and processes
+all remaining history. Removing the volume resets the cursor and loses queued jobs.
