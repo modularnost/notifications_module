@@ -31,6 +31,7 @@ type Destination struct {
 	ID      string `json:"id,omitempty"`
 	Channel string `json:"channel,omitempty"`
 	Target  string `json:"target,omitempty"`
+	Topic   int64  `json:"topic,omitempty"`
 }
 type Rule struct {
 	ID            string      `json:"id,omitempty"`
@@ -106,7 +107,9 @@ func (s Settings) validate() error {
 		return errInvalid
 	}
 	seen := map[string]bool{}
+	kinds := make(map[string]string, len(s.Channels))
 	for _, c := range s.Channels {
+		kinds[c.ID] = c.Kind
 		if c.Kind == "" {
 			return errInvalid
 		}
@@ -120,6 +123,16 @@ func (s Settings) validate() error {
 	for _, d := range s.Destinations {
 		if !channels[d.Channel] {
 			return errInvalid
+		}
+		switch kinds[d.Channel] {
+		case "telegram":
+			if d.Topic < 0 || d.Target != "" && !chatID.MatchString(d.Target) {
+				return errInvalid
+			}
+		case "discord":
+			if d.Topic != 0 || d.Target != "" && !threadID.MatchString(d.Target) {
+				return errInvalid
+			}
 		}
 	}
 	for _, p := range s.Policies {
