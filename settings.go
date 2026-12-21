@@ -128,6 +128,17 @@ func (s Settings) validate() error {
 		}
 	}
 	for _, r := range s.Rules {
+		if r.Enabled && (r.Source == "" || r.Type == "" || r.SchemaVersion < 1 || r.SchemaVersion > 2147483647) {
+			return errInvalid
+		}
+		if r.Match != "" && r.Match != "all" && r.Match != "any" {
+			return errInvalid
+		}
+		for _, condition := range r.Conditions {
+			if !condition.valid() {
+				return errInvalid
+			}
+		}
 		if len(r.Destinations) == 0 || r.Template != "" && !templates[r.Template] || r.Policy != "" && !policies[r.Policy] {
 			return errInvalid
 		}

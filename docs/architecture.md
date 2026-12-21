@@ -23,6 +23,20 @@ For example, route `core` / `deploy.finished` v1 to the on-call chat when
 Discover types via `GET /internal/events/types`. Accept field paths for unknown
 publishers without code changes. Publishers own thresholds and recovery signals.
 
+Rules run in descending priority, preserving configuration order for ties.
+Use `all` (default) or `any` with paths like `data.jobs.0.status`. An empty
+condition list matches the envelope alone. Only `missing` matches an absent
+field. A present null satisfies `exists`. Use `eq`, `ne`, numeric `lt`, `lte`,
+`gt`, `gte` or `matches` (Go regular expression, up to 512 bytes).
+
+Preview substitutes scalar event fields once, without sending. For example,
+`{{source}} / {{data.status}}` renders text. Webhooks use JSON with placeholders
+inside strings, e.g. `{"status":"{{data.status}}"}`. Telegram substitutions
+use HTML escaping, Discord escapes Markdown and breaks mentions, SMTP uses
+plain text. Missing values and oversized results fail preview. Limits are
+4,096 characters for Telegram, 2,000 for Discord and 16 KiB for SMTP bodies
+and webhook JSON.
+
 ## Delivery and state
 
 Keep configuration in [panel settings](https://github.com/modularnost/panel/blob/main/docs/modules.md#storage-and-lifecycle) and credentials
