@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,10 +35,17 @@ func envOr(key, fallback string) string {
 }
 
 func main() {
+	db, err := openOutbox("/data/notifications.db")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+	worker := &poller{db: db, store: newSettingsStore(envOr("PANEL_CORE_URL", "http://panel:8080"), envOr("PANEL_MODULE_NAME", "notifications"))}
+	go worker.run(context.Background())
 	port := envOr("PORT", "8080")
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           newServer(envOr("PANEL_CORE_URL", "http://panel:8080"), envOr("PANEL_MODULE_NAME", "notifications")),
+		Handler:           worker.handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -47,12 +55,12 @@ func main() {
 	log.Fatal(srv.ListenAndServe())
 }
 
-func newServer(coreURL, moduleName string) http.Handler {
-	coreURL = strings.TrimRight(coreURL, "/")
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+func (p *poller) handler() http.Handler {
+	moduleName := p.store.module
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /manifest", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		p.discover(r)
 		io.WriteString(w, manifest)
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
@@ -63,22 +71,8 @@ func newServer(coreURL, moduleName string) http.Handler {
 			return
 		}
 		// Validate every request against the configured core so rotation and revocation take effect immediately.
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, coreURL+"/internal/self", nil)
+		self, err := p.store.self(r.Context(), token)
 		if err != nil {
-			http.Error(w, "Core unavailable", http.StatusBadGateway)
-			return
-		}
-		req.Header.Set("X-Panel-Module", moduleName)
-		req.Header.Set("X-Panel-Token", token)
-		resp, err := client.Do(req)
-		if err != nil {
-			http.Error(w, "Core unavailable", http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		var self selfInfo
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
-		if resp.StatusCode != http.StatusOK || err != nil || len(data) > 65536 || json.Unmarshal(data, &self) != nil || self.ID != moduleName || self.Contract != 4 {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
@@ -94,6 +88,16 @@ func newServer(coreURL, moduleName string) http.Handler {
 		blocks := []any{
 			map[string]any{"type": "heading", "level": 1, "text": "Notifications"},
 			map[string]any{"type": "facts", "items": []map[string]string{{"label": "Event access", "value": eventStatus}, {"label": "Service access", "value": serviceStatus}}},
+		}
+		if p.db != nil {
+			pos, err := position(r.Context(), p.db)
+			if err != nil {
+				http.Error(w, "Storage unavailable", 503)
+				return
+			}
+			if pos.gap {
+				blocks = append(blocks, map[string]any{"type": "banner", "tone": "warning", "text": "Event history gap. Some events expired before processing. Resuming from retained history."})
+			}
 		}
 		if !events {
 			blocks = append(blocks, map[string]any{"type": "banner", "tone": "warning", "text": "Approve event:read in Modules to enable notifications."})
