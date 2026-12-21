@@ -42,6 +42,8 @@ func main() {
 	defer db.Close()
 	worker := &poller{db: db, store: newSettingsStore(envOr("PANEL_CORE_URL", "http://panel:8080"), envOr("PANEL_MODULE_NAME", "notifications"))}
 	go worker.run(context.Background())
+	pool := deliveryPool{poller: worker, adapters: map[string]sender{}, timeout: 15 * time.Second}
+	pool.run(context.Background())
 	port := envOr("PORT", "8080")
 	srv := &http.Server{
 		Addr:              ":" + port,
@@ -64,6 +66,7 @@ func (p *poller) handler() http.Handler {
 		io.WriteString(w, manifest)
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("POST /action/resend", p.resend)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		token, ok := signedAdmin(r, moduleName)
 		if !ok {
@@ -97,6 +100,14 @@ func (p *poller) handler() http.Handler {
 			}
 			if pos.gap {
 				blocks = append(blocks, map[string]any{"type": "banner", "tone": "warning", "text": "Event history gap. Some events expired before processing. Resuming from retained history."})
+			}
+			if events {
+				history, err := p.history(r.Context())
+				if err != nil {
+					http.Error(w, "Storage unavailable", 503)
+					return
+				}
+				blocks = append(blocks, history...)
 			}
 		}
 		if !events {

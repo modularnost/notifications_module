@@ -31,6 +31,9 @@ func openOutbox(path string) (*sql.DB, error) {
  CREATE TABLE IF NOT EXISTS outbox(
  event_id INTEGER NOT NULL, rule_id TEXT NOT NULL, destination_id TEXT NOT NULL,
  event BLOB NOT NULL, PRIMARY KEY(event_id,rule_id,destination_id));`)
+	if err == nil {
+		err = migrateDelivery(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
