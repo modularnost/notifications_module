@@ -1,0 +1,143 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+)
+
+const settingsVersion = 1
+const maxWrite = 64 << 10
+
+type Settings struct {
+	Version      int           `json:"version,omitempty"`
+	Channels     []Channel     `json:"channels,omitempty"`
+	Destinations []Destination `json:"destinations,omitempty"`
+	Rules        []Rule        `json:"rules,omitempty"`
+	Templates    []Template    `json:"templates,omitempty"`
+	Policies     []Policy      `json:"policies,omitempty"`
+}
+
+// Secret is a panel key. Passwords and webhook URLs never belong in Settings.
+type Channel struct {
+	ID     string `json:"id,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Secret string `json:"secret,omitempty"`
+}
+type Destination struct {
+	ID      string `json:"id,omitempty"`
+	Channel string `json:"channel,omitempty"`
+	Target  string `json:"target,omitempty"`
+}
+type Rule struct {
+	ID            string      `json:"id,omitempty"`
+	Enabled       bool        `json:"enabled,omitempty"`
+	Source        string      `json:"source,omitempty"`
+	Type          string      `json:"type,omitempty"`
+	SchemaVersion int         `json:"schemaVersion,omitempty"`
+	Match         string      `json:"match,omitempty"`
+	Conditions    []Condition `json:"conditions,omitempty"`
+	Priority      int         `json:"priority,omitempty"`
+	Destinations  []string    `json:"destinations,omitempty"`
+	Template      string      `json:"template,omitempty"`
+	Policy        string      `json:"policy,omitempty"`
+}
+type Condition struct {
+	Path  string `json:"path,omitempty"`
+	Op    string `json:"op,omitempty"`
+	Value any    `json:"value,omitempty"`
+}
+type Template struct {
+	ID   string `json:"id,omitempty"`
+	Body string `json:"body,omitempty"`
+}
+type Policy struct {
+	ID              string `json:"id,omitempty"`
+	Retries         int    `json:"retries,omitempty"`
+	CooldownSeconds int    `json:"cooldownSeconds,omitempty"`
+	Fallback        string `json:"fallback,omitempty"`
+}
+
+var validID = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+var validSecret = regexp.MustCompile("^channel_[A-Z2-7]{26}$")
+var errInvalid = errors.New("invalid notification settings")
+var errSize = errors.New("panel write exceeds 64 KiB")
+
+func decodeSettings(data []byte) (Settings, error) {
+	var s Settings
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	dec.UseNumber()
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) || dec.Decode(&s) != nil || dec.Decode(new(any)) != io.EOF {
+		return Settings{}, errInvalid
+	}
+	// The panel starts with {}. Upgrade unversioned documents on the next save.
+	if s.Version == 0 {
+		s.Version = settingsVersion
+	}
+	if err := s.validate(); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
+func indexIDs[T any](items []T, id func(T) string) map[string]bool {
+	ids := make(map[string]bool, len(items))
+	for _, item := range items {
+		k := id(item)
+		if !validID.MatchString(k) || ids[k] {
+			return nil
+		}
+		ids[k] = true
+	}
+	return ids
+}
+
+func (s Settings) validate() error {
+	channels := indexIDs(s.Channels, func(c Channel) string { return c.ID })
+	destinations := indexIDs(s.Destinations, func(d Destination) string { return d.ID })
+	templates := indexIDs(s.Templates, func(t Template) string { return t.ID })
+	policies := indexIDs(s.Policies, func(p Policy) string { return p.ID })
+	rules := indexIDs(s.Rules, func(r Rule) string { return r.ID })
+	if s.Version != settingsVersion || channels == nil || destinations == nil || templates == nil || policies == nil || rules == nil {
+		return errInvalid
+	}
+	seen := map[string]bool{}
+	for _, c := range s.Channels {
+		if c.Kind == "" {
+			return errInvalid
+		}
+		if c.Secret != "" {
+			if !validSecret.MatchString(c.Secret) || seen[c.Secret] {
+				return errInvalid
+			}
+			seen[c.Secret] = true
+		}
+	}
+	for _, d := range s.Destinations {
+		if !channels[d.Channel] {
+			return errInvalid
+		}
+	}
+	for _, p := range s.Policies {
+		if p.Retries < 0 || p.CooldownSeconds < 0 || p.Fallback != "" && !destinations[p.Fallback] {
+			return errInvalid
+		}
+	}
+	for _, r := range s.Rules {
+		if len(r.Destinations) == 0 || r.Template != "" && !templates[r.Template] || r.Policy != "" && !policies[r.Policy] {
+			return errInvalid
+		}
+		seen := map[string]bool{}
+		for _, id := range r.Destinations {
+			if !destinations[id] || seen[id] {
+				return errInvalid
+			}
+			seen[id] = true
+		}
+	}
+	return nil
+}
