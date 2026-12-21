@@ -154,7 +154,11 @@ func (p *deliveryPool) testSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Destination unavailable", 400)
 		return
 	}
-	result := send(ctx, token, c, d, "Test notification from Modularnost")
+	body := "Test notification from Modularnost"
+	if c.Kind == "webhook" {
+		body = `{"message":"Test notification from Modularnost"}`
+	}
+	result := send(ctx, token, c, d, body)
 	switch result.outcome {
 	case delivered:
 		w.Header().Set("Content-Type", "application/json")
