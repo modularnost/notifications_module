@@ -11,6 +11,26 @@ introduced after Panel 0.14.0.
 - [Architecture](docs/architecture.md)
 - [Implementation plan](https://github.com/modularnost/notifications_module/issues/1)
 
+## Install from the catalog
+
+Use Panel 0.15.0 or newer. In **Modules → Catalog**, select **Notifications**,
+review the pinned image and choose a node for the local data volume. Keep
+one replica. Installation grants `event:read`. For deploy alerts approve
+`service:read` under **Installed**. Configure panel secret encryption before
+adding credentials. No published ports or Docker socket are required.
+
+## Recovery
+
+Back up the panel database and encryption key separately. Stop the module
+before copying its local volume, including SQLite journal files. The volume
+contains queued event payloads, the cursor and delivery history.
+
+Reinstall on the same node using the same module ID, image digest and
+installation method. Before creating any new settings, open **Installed →
+Retained module data**, select **Restore** and confirm the new service ID.
+Review grants and verify the volume mount and delivery history. Check for
+interrupted sends before resending. A stale volume backup can replay alerts.
+
 ## Run from source
 
 Build on the node that will keep the local `/data` volume.
