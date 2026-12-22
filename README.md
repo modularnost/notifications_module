@@ -39,6 +39,23 @@ be skipped. Restarts resume from the cursor in `/data/notifications.db`.
 If the cursor expires, the module records a persistent warning and processes
 all remaining history. Removing the volume resets the cursor and loses queued jobs.
 
+## Set up a failed deployment alert
+
+1. Approve both `event:read` and `service:read` in **Modules**.
+2. In **Notifications → Channels**, choose a provider and save the connection.
+3. In **Destinations**, select the channel and enter its recipient. Open the
+   saved destination to send a real test message.
+4. Open **Rules → Use failed deployment preset**. Enter an ID, check the
+   stack name (default `production`) and select recipients. Turn off **Enabled**
+   to save a draft. The default template includes the stack and service.
+5. Open the saved rule for a sample preview without sending. Enable it when
+   ready. **History → Individual attempts** shows the last 1,000 attempts
+   with timestamps, result and reason. Resending preserves this log.
+
+Select an item's ID to edit or delete it. Remove references before deleting.
+Leave connection fields blank to keep credentials. To replace them, enter
+the whole connection again. The forms build secret values automatically.
+
 ## Delivery
 
 Four workers process independent recipients. Jobs for the same rule and
@@ -73,9 +90,8 @@ Several destinations can reference the same channel.
 Telegram uses HTML mode. Discord disables mentions. The signed admin action
 `POST /action/test` accepts `{"destination":"ops"}` and sends one fixed test
 message to that saved destination without adding a job or starting cooldown.
-The configuration screens are still in development.
 
-## SMTP and webhooks
+## SMTP and webhook storage
 
 Both use public destinations only. Each new connection checks all resolved
 addresses and verifies the server certificate against the original hostname.

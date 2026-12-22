@@ -69,6 +69,20 @@ func migrateDelivery(db *sql.DB) error {
 			return err
 		}
 	}
+	// Record only actual sends, including interrupted requests, in the same
+	// transaction as their result. Resends do not overwrite previous attempts.
+	if _, err := db.Exec(`
+ CREATE TABLE IF NOT EXISTS attempts(
+ at INTEGER NOT NULL,event_id INTEGER NOT NULL,rule_id TEXT NOT NULL,
+ destination_id TEXT NOT NULL,attempt INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS record_attempt AFTER UPDATE OF state ON outbox
+ WHEN OLD.state='sending' AND NEW.state IN ('sent','failed','retry')
+ BEGIN
+ INSERT INTO attempts VALUES(unixepoch(),NEW.event_id,NEW.rule_id,NEW.destination_id,NEW.attempts,NEW.state,NEW.reason);
+ DELETE FROM attempts WHERE rowid <= (SELECT max(rowid) FROM attempts)-1000;
+ END;`); err != nil {
+		return err
+	}
 	// Single replica: an interrupted network request may have reached its target.
 	_, err := db.Exec(`UPDATE outbox SET state='pending' WHERE state='preparing';
  UPDATE outbox SET state='failed', reason='Delivery interrupted; outcome unknown',finished=? WHERE state='sending'`, time.Now().UnixMilli())
@@ -181,14 +195,7 @@ func (p *deliveryPool) process(ctx context.Context, j job, token string) error {
 			return finish("skipped", "Cooldown active", 0)
 		}
 	}
-	tmpl := byID(cfg.Templates, r.Template, func(t Template) string { return t.ID })
-	if r.Template == "" {
-		tmpl.Body = "{{source}} / {{type}}"
-		if c.Kind == "webhook" {
-			tmpl.Body = `{"source":"{{source}}","type":"{{type}}"}`
-		}
-	}
-	body, err := tmpl.preview(j.event, c.Kind)
+	body, err := cfg.render(r, j.event, c.Kind)
 	if err != nil {
 		return finish("failed", "Template rejected", 0)
 	}
@@ -247,4 +254,20 @@ func finishJob(ctx context.Context, db *sql.DB, j job, state, reason string, del
 		}
 	}
 	return tx.Commit()
+}
+
+func (s Settings) render(r Rule, e Event, kind string) (string, error) {
+	tmpl := byID(s.Templates, r.Template, func(t Template) string { return t.ID })
+	if r.Template == "" {
+		tmpl.Body = "{{source}} / {{type}}"
+		if r.Source == "core" && r.Type == "deploy.finished" {
+			tmpl.Body = "Deployment {{data.status}} · {{data.stack}} / {{data.service}}"
+			if kind == "webhook" {
+				tmpl.Body = `{"stack":"{{data.stack}}","service":"{{data.service}}","status":"{{data.status}}"}`
+			}
+		} else if kind == "webhook" {
+			tmpl.Body = `{"source":"{{source}}","type":"{{type}}"}`
+		}
+	}
+	return tmpl.preview(e, kind)
 }

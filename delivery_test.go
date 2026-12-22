@@ -151,6 +151,13 @@ func TestTimeoutAndExplicitResend(t *testing.T) {
 		}
 	}
 	status(t, p.db, j, "pending", 0)
+	attempts := signed("token", "admin", 0)
+	attempts.URL.RawQuery = "view=history&log=attempts"
+	log := httptest.NewRecorder()
+	h.ServeHTTP(log, attempts)
+	if strings.Count(log.Body.String(), "Timed out") != 2 || strings.Contains(log.Body.String(), "must-not-leak") {
+		t.Fatal("resend lost or exposed attempt details")
+	}
 }
 
 func TestInterruptedDelivery(t *testing.T) {
