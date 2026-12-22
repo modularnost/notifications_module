@@ -74,6 +74,9 @@ func (p *poller) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
 	mux.HandleFunc("POST /action/resend", p.resend)
+	mux.HandleFunc("POST /action/save/{kind}", p.change)
+	mux.HandleFunc("POST /action/save/{kind}/{id}", p.change)
+	mux.HandleFunc("POST /action/delete/{kind}", p.change)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		token, ok := signedAdmin(r, moduleName)
 		if !ok {
@@ -99,6 +102,12 @@ func (p *poller) handler() http.Handler {
 			map[string]any{"type": "heading", "level": 1, "text": "Notifications"},
 			map[string]any{"type": "facts", "items": []map[string]string{{"label": "Event access", "value": eventStatus}, {"label": "Service access", "value": serviceStatus}}},
 		}
+		if !events {
+			blocks = append(blocks, warning("Approve event:read in Modules to enable notifications."))
+		}
+		if serviceStatus != "Granted" {
+			blocks = append(blocks, warning("Approve service:read in Modules for deployment alerts."))
+		}
 		if p.db != nil {
 			pos, err := position(r.Context(), p.db)
 			if err != nil {
@@ -108,19 +117,12 @@ func (p *poller) handler() http.Handler {
 			if pos.gap {
 				blocks = append(blocks, map[string]any{"type": "banner", "tone": "warning", "text": "Event history gap. Some events expired before processing. Resuming from retained history."})
 			}
-			if events {
-				history, err := p.history(r.Context())
-				if err != nil {
-					http.Error(w, "Storage unavailable", 503)
-					return
-				}
-				blocks = append(blocks, history...)
+			page, err := p.adminPage(r.Context(), token, r.URL.Query(), self.Permissions.Granted)
+			if err != nil {
+				http.Error(w, "Storage unavailable", 503)
+				return
 			}
-		}
-		if !events {
-			blocks = append(blocks, map[string]any{"type": "banner", "tone": "warning", "text": "Approve event:read in Modules to enable notifications."})
-		} else {
-			blocks = append(blocks, map[string]any{"type": "text", "tone": "muted", "text": "Event access is ready. Notification delivery is not configured yet."})
+			blocks = append(blocks, page...)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

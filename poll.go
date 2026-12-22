@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type poller struct {
+	edit     sync.Mutex
 	db       *sql.DB
 	store    *settingsStore
 	token    atomic.Pointer[string]
