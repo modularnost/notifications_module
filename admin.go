@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 type block = map[string]any
@@ -51,71 +50,61 @@ func button(action, label, confirm, key, id string) block {
 	return block{"type": "button", "label": label, "action": action, "confirm": confirm, "values": block{key: id}}
 }
 
-var sections = []string{"overview", "channels", "destinations", "rules", "templates", "policies", "history"}
+var sections = []string{"overview", "notifications", "integrations", "templates", "history"}
 
-func title(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
-func nav(view string) block {
-	opts := options(sections...)
-	for i, v := range sections {
-		opts[i]["label"] = title(v)
-	}
-	return block{"type": "choice", "param": "view", "value": view, "options": opts}
-}
-
-func (s Settings) entries(view string) []block {
-	var rows []block
-	add := func(id, detail string) {
-		rows = append(rows, block{"id": block{"text": id, "href": block{"path": "/?view=" + view + "&" + view + "=" + id}}, "detail": detail})
-	}
-	switch view {
-	case "channels":
-		for _, v := range s.Channels {
-			add(v.ID, v.Kind+" · "+v.Name)
-		}
-	case "destinations":
-		for _, v := range s.Destinations {
-			add(v.ID, v.Channel+" · "+v.Target)
-		}
-	case "rules":
-		for _, v := range s.Rules {
-			state := "Disabled"
-			if v.Enabled {
-				state = "Enabled"
-			}
-			add(v.ID, state+" · "+v.Source+" / "+v.Type+" → "+strings.Join(v.Destinations, ", "))
-		}
+func sectionTitle(s string) string {
+	switch s {
+	case "overview":
+		return "Overview"
+	case "notifications":
+		return "Notifications"
+	case "integrations":
+		return "Integrations"
 	case "templates":
-		for _, v := range s.Templates {
-			add(v.ID, fmt.Sprintf("%d bytes", len(v.Body)))
-		}
-	case "policies":
-		for _, v := range s.Policies {
-			add(v.ID, fmt.Sprintf("%d retries · %ds cooldown", v.Retries, v.CooldownSeconds))
-		}
+		return "Templates"
+	case "history":
+		return "History"
 	}
-	return rows
+	return ""
 }
-
-func (p *poller) adminPage(ctx context.Context, token string, q url.Values, grants []string) ([]any, error) {
-	view := q.Get("view")
-	if !slices.Contains(sections, view) {
-		view = "overview"
-	}
-	b := []any{nav(view)}
-	if view == "history" {
-		if !slices.Contains(grants, "event:read") {
-			return b, nil
+func sectionNav(section string) []any {
+	out := []any{}
+	for _, s := range sections {
+		if s != section {
+			out = append(out, link(sectionTitle(s), "/ui/"+s))
 		}
+	}
+	return out
+}
+func (p *poller) adminPage(ctx context.Context, token, path string, q url.Values, grants []string) ([]any, error) {
+	section := path[len("/ui"):]
+	if len(section) > 0 && section[0] == '/' {
+		section = section[1:]
+	}
+	if section == "" {
+		section = "overview"
+	}
+	if !slices.Contains(sections, section) {
+		return []any{warning("Page not found."), link("Overview", "/ui/overview")}, nil
+	}
+	b := []any{block{"type": "heading", "level": 1, "text": sectionTitle(section)}}
+	b = append(b, block{"type": "row", "children": sectionNav(section)})
+	if !slices.Contains(grants, "service:read") {
+		b = append(b, warning("Approve service:read in Modules for deployment alerts."))
+	}
+	if section == "history" {
 		page, _ := strconv.Atoi(q.Get("page"))
 		if page < 0 || page > 10000 {
 			page = 0
 		}
+		settings, _ := p.store.load(ctx, token)
+		labels := historyLabels(settings)
 		if q.Get("log") == "attempts" {
-			rows, err := p.attemptPage(ctx, page)
+			rows, err := p.attemptPage(ctx, page, labels)
 			return append(b, rows...), err
 		}
-		b = append(b, link("Individual attempts", "/?view=history&log=attempts"))
-		rows, err := p.historyPage(ctx, page)
+		b = append(b, link("Individual attempts", "/ui/history?log=attempts"))
+		rows, err := p.historyPage(ctx, page, labels)
 		if err != nil {
 			return nil, err
 		}
@@ -124,7 +113,7 @@ func (p *poller) adminPage(ctx context.Context, token string, q url.Values, gran
 		}
 		b = append(b, rows...)
 		if page > 0 {
-			b = append(b, link("Newer", "/?view=history&page="+strconv.Itoa(page-1)))
+			b = append(b, link("Newer", "/ui/history?page="+strconv.Itoa(page-1)))
 		}
 		return b, nil
 	}
@@ -132,70 +121,128 @@ func (p *poller) adminPage(ctx context.Context, token string, q url.Values, gran
 	if err != nil {
 		return append(b, warning("Settings unavailable. Try again before making changes.")), nil
 	}
-	if view == "overview" {
-		b = append(b, heading("Configuration"))
-		for _, section := range sections[1:6] {
-			b = append(b, link(fmt.Sprintf("%s (%d)", title(section), len(s.entries(section))), "/?view="+section))
-		}
-		b = append(b, link("Set up a failed deployment alert", "/?view=rules&preset=failed"))
-		if slices.Contains(grants, "event:read") {
-			recent, err := p.historyPage(ctx, 0)
+	switch section {
+	case "overview":
+		if p.db != nil {
+			pos, err := position(ctx, p.db)
 			if err != nil {
 				return nil, err
 			}
-			b = append(b, recent...)
+			if pos.gap {
+				b = append(b, warning("Event history gap. Some events expired before processing."))
+			}
 		}
-		return b, nil
+		b = append(b, block{"type": "facts", "items": []block{{"label": "Event access", "value": "Granted"}, {"label": "Service access", "value": map[bool]string{true: "Granted", false: "Not granted"}[slices.Contains(grants, "service:read")]}, {"label": "Rules", "value": len(s.Rules)}, {"label": "Integrations", "value": len(s.Channels)}}})
+		if slices.Contains(grants, "service:read") {
+			b = append(b, link("Set up a failed deployment alert", "/ui/notifications?kind=rules&preset=failed"))
+		}
+		if p.db != nil {
+			recent, err := p.historyPage(ctx, 0, historyLabels(s))
+			if err != nil {
+				return nil, err
+			}
+			if len(recent) > 0 {
+				b = append(b, recent...)
+			} else {
+				b = append(b, note("No recent deliveries."))
+			}
+			b = append(b, link("Delivery history", "/ui/history"))
+		}
+	case "integrations":
+		b = append(b, integrationPage(s, q, grants)...)
+	case "notifications":
+		kind := q.Get("kind")
+		if kind != "policies" {
+			kind = "rules"
+		}
+		b = append(b, link("Rules", "/ui/notifications?kind=rules"), link("Policies", "/ui/notifications?kind=policies"))
+		b = append(b, s.configurationPage(kind, q)...)
+		if kind == "rules" && q.Get("id") == "" {
+			if slices.Contains(grants, "service:read") {
+				b = append(b, link("Failed deployment preset", "/ui/notifications?kind=rules&preset=failed"))
+			}
+			if types, err := p.store.eventTypes(ctx, token); err == nil && len(types) > 0 {
+				list := []block{}
+				for _, t := range types {
+					list = append(list, block{"source": t.Source, "event": t.Type, "name": t.Title})
+				}
+				b = append(b, heading("Available events"), block{"type": "table", "columns": []block{{"key": "source", "title": "Source"}, {"key": "event", "title": "Type"}, {"key": "name", "title": "Title"}}, "rows": list})
+			}
+		}
+	case "templates":
+		b = append(b, s.configurationPage("templates", q)...)
 	}
-	id := q.Get(view)
-	b = append(b, heading(title(view)))
-	rows := s.entries(view)
-	if id != "" && !slices.ContainsFunc(rows, func(row block) bool { return row["id"].(block)["text"] == id }) {
-		id = ""
+	return b, nil
+}
+func configPath(kind, id string) string {
+	path := "/ui/notifications?kind=" + kind
+	if kind == "templates" {
+		path = "/ui/templates"
 	}
 	if id != "" {
-		b = append(b, link("Back to "+view, "/?view="+view))
+		if kind == "templates" {
+			path += "?id=" + url.QueryEscape(id)
+		} else {
+			path += "&id=" + url.QueryEscape(id)
+		}
+	}
+	return path
+}
+func (s Settings) configurationPage(kind string, q url.Values) []any {
+	b := []any{heading(map[string]string{"rules": "Rules", "policies": "Policies", "templates": "Templates"}[kind])}
+	id := q.Get("id")
+	rows := []block{}
+	found := id == ""
+	add := func(key, detail string) {
+		if key == id {
+			found = true
+		}
+		rows = append(rows, block{"id": block{"text": key, "href": block{"path": configPath(kind, key)}}, "detail": detail})
+	}
+	switch kind {
+	case "rules":
+		for _, r := range s.Rules {
+			state := "Disabled"
+			if r.Enabled {
+				state = "Enabled"
+			}
+			add(r.ID, state+" - "+r.Source+" / "+r.Type)
+		}
+	case "policies":
+		for _, p := range s.Policies {
+			add(p.ID, fmt.Sprintf("%d retries - %ds cooldown", p.Retries, p.CooldownSeconds))
+		}
+	case "templates":
+		for _, t := range s.Templates {
+			add(t.ID, fmt.Sprintf("%d bytes", len(t.Body)))
+		}
+	}
+	if !found {
+		return append(b, warning("Item not found."), link("Back", configPath(kind, "")))
+	}
+	if id != "" {
+		b = append(b, link("Back", configPath(kind, "")))
 	} else if len(rows) > 0 {
 		b = append(b, block{"type": "table", "columns": []block{{"key": "id", "title": "Edit"}, {"key": "detail", "title": "Details"}}, "rows": rows})
 	}
-	if view == "rules" && id == "" {
-		if q.Get("preset") == "failed" {
-			b = append(b, link("Custom rule", "/?view=rules"))
-		} else {
-			b = append(b, link("Use failed deployment preset", "/?view=rules&preset=failed"))
-		}
-	}
-	fields, kind, extra := s.editor(view, id, q)
+	fields, action, extra := s.editor(kind, id, q)
 	b = append(b, extra...)
 	if len(fields) == 0 {
-		return b, nil
+		return b
 	}
-	action := "/action/save/" + kind
 	if id == "" {
+		fields = append([]block{field("id", "ID", "text", "")}, fields...)
 		b = append(b, heading("New "+kind))
-		fields = append([]block{field("id", "ID · letters, numbers, dots, underscores or hyphens", "text", "")}, fields...)
 	} else {
-		action += "/" + id
+		action = "/action/edit/" + kind + "/" + id
 		b = append(b, heading("Edit "+id))
 	}
 	b = append(b, form(action, "Save", fields))
 	if id != "" {
-		if view == "destinations" {
-			b = append(b, button("/action/test", "Send test", "Send a real test notification?", "destination", id))
-		}
-		if view == "rules" {
+		if kind == "rules" {
 			b = append(b, s.rulePreview(id)...)
 		}
-		b = append(b, button("/action/delete/"+view, "Delete", "Delete "+id+"?", "id", id))
+		b = append(b, button("/action/delete/"+kind, "Delete", "Delete "+id+"?", "id", id))
 	}
-	if view == "rules" && id == "" && q.Get("preset") != "failed" {
-		if types, err := p.store.eventTypes(ctx, token); err == nil && len(types) > 0 {
-			list := []block{}
-			for _, t := range types {
-				list = append(list, block{"source": t.Source, "event": t.Type, "name": t.Title})
-			}
-			b = append(b, heading("Available events"), block{"type": "table", "columns": []block{{"key": "source", "title": "Source"}, {"key": "event", "title": "Type"}, {"key": "name", "title": "Title"}}, "rows": list})
-		}
-	}
-	return b, nil
+	return b
 }

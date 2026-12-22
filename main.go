@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const manifest = `{"contract":4,"name":"notifications","version":"0.1.0","permissions":{"required":["event:read"],"optional":["service:read"]},"contributions":[{"slot":"nav","title":"Notifications","path":"/","role":"admin"}]}`
+const manifest = `{"contract":4,"name":"notifications","version":"0.1.0","permissions":{"required":["event:read"],"optional":["service:read"]},"contributions":[{"slot":"nav","title":"Notifications","path":"/ui","role":"admin"}]}`
 
 type selfInfo struct {
 	ID          string `json:"id"`
@@ -73,61 +73,39 @@ func (p *poller) handler() http.Handler {
 		io.WriteString(w, manifest)
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("POST /action/create/{kind}", p.change)
+	mux.HandleFunc("POST /action/create/{kind}/{id}", p.change)
+	mux.HandleFunc("POST /action/edit/{kind}/{id}", p.change)
 	mux.HandleFunc("POST /action/resend", p.resend)
-	mux.HandleFunc("POST /action/save/{kind}", p.change)
-	mux.HandleFunc("POST /action/save/{kind}/{id}", p.change)
 	mux.HandleFunc("POST /action/delete/{kind}", p.change)
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	servePage := func(w http.ResponseWriter, r *http.Request) {
 		token, ok := signedAdmin(r, moduleName)
 		if !ok {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		// Validate every request against the configured core so rotation and revocation take effect immediately.
 		self, err := p.store.self(r.Context(), token)
 		if err != nil {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		events := slices.Contains(self.Permissions.Granted, "event:read")
-		eventStatus := "Awaiting approval"
-		if events {
-			eventStatus = "Granted"
-		}
-		serviceStatus := "Not granted"
-		if slices.Contains(self.Permissions.Granted, "service:read") {
-			serviceStatus = "Granted"
-		}
-		blocks := []any{
-			map[string]any{"type": "heading", "level": 1, "text": "Notifications"},
-			map[string]any{"type": "facts", "items": []map[string]string{{"label": "Event access", "value": eventStatus}, {"label": "Service access", "value": serviceStatus}}},
-		}
-		if !events {
-			blocks = append(blocks, warning("Approve event:read in Modules to enable notifications."))
-		}
-		if serviceStatus != "Granted" {
-			blocks = append(blocks, warning("Approve service:read in Modules for deployment alerts."))
-		}
-		if p.db != nil {
-			pos, err := position(r.Context(), p.db)
+		var page []any
+		if !slices.Contains(self.Permissions.Granted, "event:read") {
+			page = []any{heading("Notifications"), warning("Approve event:read in Modules to enable notifications.")}
+		} else {
+			page, err = p.adminPage(r.Context(), token, r.URL.Path, r.URL.Query(), self.Permissions.Granted)
 			if err != nil {
 				http.Error(w, "Storage unavailable", 503)
 				return
 			}
-			if pos.gap {
-				blocks = append(blocks, map[string]any{"type": "banner", "tone": "warning", "text": "Event history gap. Some events expired before processing. Resuming from retained history."})
-			}
-			page, err := p.adminPage(r.Context(), token, r.URL.Query(), self.Permissions.Granted)
-			if err != nil {
-				http.Error(w, "Storage unavailable", 503)
-				return
-			}
-			blocks = append(blocks, page...)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(map[string]any{"ui": 2, "blocks": blocks})
-	})
+		json.NewEncoder(w).Encode(map[string]any{"ui": 2, "blocks": page})
+	}
+	mux.HandleFunc("GET /ui", servePage)
+	mux.HandleFunc("GET /ui/{page}", servePage)
+
 	return mux
 }
 

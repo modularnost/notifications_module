@@ -13,7 +13,7 @@ introduced after Panel 0.14.0.
 
 ## Install from the catalog
 
-Use Panel 0.15.0 or newer. In **Modules → Catalog**, select **Notifications**,
+Use Panel 0.16.0 or newer for composed admin pages. In **Modules → Catalog**, select **Notifications**,
 review the pinned image and choose a node for the local data volume. Keep
 one replica. Installation grants `event:read`. For deploy alerts approve
 `service:read` under **Installed**. Configure panel secret encryption before
@@ -62,19 +62,22 @@ all remaining history. Removing the volume resets the cursor and loses queued jo
 ## Set up a failed deployment alert
 
 1. Approve both `event:read` and `service:read` in **Modules**.
-2. In **Notifications → Channels**, choose a provider and save the connection.
-3. In **Destinations**, select the channel and enter its recipient. Open the
-   saved destination to send a real test message.
-4. Open **Rules → Use failed deployment preset**. Enter an ID, check the
-   stack name (default `production`) and select recipients. Turn off **Enabled**
-   to save a draft. The default template includes the stack and service.
+2. Open **Notifications > Integrations**. Choose a provider and enter the
+   connection details and first recipient. Save the connection.
+3. Open the saved recipient to send a real test message. Add more recipients
+   to the connection as needed.
+4. Open **Notifications > Notifications > Rules** and choose the failed
+   deployment preset. Enter an ID, check the stack name (default `production`)
+   and select recipients. Turn off **Enabled** to save a draft.
 5. Open the saved rule for a sample preview without sending. Enable it when
-   ready. **History → Individual attempts** shows the last 1,000 attempts
-   with timestamps, result and reason. Resending preserves this log.
+   ready. **History > Individual attempts** shows timestamps, results and
+   reasons for the last 1,000 attempts. Resending preserves the attempt log.
 
-Select an item's ID to edit or delete it. Remove references before deleting.
-Leave connection fields blank to keep credentials. To replace them, enter
-the whole connection again. The forms build secret values automatically.
+Select an item's ID to edit or delete rules, policies and templates.
+Remove references before deleting an item. Leave credential fields blank when
+editing a connection to keep the saved credentials. Enter the complete
+connection details to replace them. Connection credentials are stored in panel
+secrets.
 
 ## Delivery
 
@@ -97,51 +100,40 @@ including their original events for resend. Protect the data volume accordingly.
 Resend requeues the selected job with a fresh attempt count and bypasses
 cooldown. It still checks the current rule and permissions.
 
-## Chat channels
+## Integrations
 
-Create one channel per bot or webhook. Store credentials in panel secrets.
-Several destinations can reference the same channel.
+Create a connection per bot, webhook or SMTP account. Several named recipients
+can share a connection.
 
-| Kind | Secret | Destination |
+| Provider | Credentials | Recipient |
 | --- | --- | --- |
-| `telegram` | Bot token | `target` is a numeric chat ID or `@username`. Optional `topic` is a positive integer. |
-| `discord` | HTTPS webhook URL on `discord.com` | Leave `target` empty for the webhook channel or use a numeric thread ID. |
+| Telegram | Bot token | Numeric chat ID or @username, with optional positive topic ID |
+| Discord | HTTPS webhook URL on discord.com | Optional numeric thread ID |
+| Email (SMTP) | Host, port, username and password | Bare email address |
+| Webhook | HTTPS URL and optional headers | No target required |
 
 Telegram uses HTML mode. Discord disables mentions. The signed admin action
-`POST /action/test` accepts `{"destination":"ops"}` and sends one fixed test
-message to that saved destination without adding a job or starting cooldown.
+`POST /action/test` accepts a saved destination ID and sends one fixed test
+message without adding a job or starting cooldown.
 
-## SMTP and webhook storage
+### SMTP and webhook connections
 
 Both use public destinations only. Each new connection checks all resolved
 addresses and verifies the server certificate against the original hostname.
 Private networks, loopback and link-local addresses are blocked. The network
-timeout is 10 seconds. Keep each connection's secret in panel secrets.
+timeout is 10 seconds.
 
-### SMTP
+SMTP uses a sender address and optional subject. With STARTTLS enabled, the
+server must offer STARTTLS. Otherwise TLS starts immediately, typically on
+port 465. Authentication uses PLAIN inside TLS.
 
-Set channel kind to `smtp`, `from` to a bare sender address and optionally
-`subject`. Use a bare recipient address as the destination `target`. Messages
-use UTF-8 plain text. The secret is a JSON string containing the connection
-details, for example
-
-```json
-{"host":"smtp.example.com","port":587,"starttls":true,"username":"alerts","password":"<password>"}
-```
-
-With `starttls: true`, the server must offer STARTTLS. Otherwise TLS starts
-immediately, typically on port 465. Authentication uses PLAIN inside TLS.
-
-### HTTPS webhook
-
-Set kind to `webhook` and leave the destination `target` empty. The channel
-`method` defaults to POST and also accepts PUT, PATCH and DELETE. Put the URL
-and optional headers together in one panel secret, for example
-
-```json
-{"url":"https://example.com/notify","headers":{"Authorization":"Bearer <token>","X-Team":"ops"}}
-```
-
-Use a JSON template such as `{"message":"{{data.status}}"}`. The module sets
+Webhook connections accept POST, PUT, PATCH and DELETE. Use a JSON template
+such as `{"message":"{{data.status}}"}`. The module sets
 `Content-Type: application/json`, ignores redirects and reads at most 64 KiB
 of response body. Test delivery sends a fixed JSON object with a `message` field.
+
+Connection secrets are stored as JSON for SMTP and webhooks. For example,
+SMTP uses `{"host":"smtp.example.com","port":587,"starttls":true,"username":"alerts","password":"<password>"}`.
+Webhook secrets contain the URL and optional headers, for example
+`{"url":"https://example.com/notify","headers":{"Authorization":"Bearer <token>","X-Team":"ops"}}`.
+The integration forms construct these values for you.

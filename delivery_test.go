@@ -120,7 +120,9 @@ func TestTimeoutAndExplicitResend(t *testing.T) {
 	status(t, p.db, j, "failed", 2)
 	h := p.handler()
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, signed("token", "admin", 0))
+	r := signed("token", "admin", 0)
+	r.URL.Path = "/ui/history"
+	h.ServeHTTP(w, r)
 	if strings.Contains(w.Body.String(), "must-not-leak") || !strings.Contains(w.Body.String(), "Timed out") {
 		t.Fatal(w.Body.String())
 	}
@@ -152,7 +154,8 @@ func TestTimeoutAndExplicitResend(t *testing.T) {
 	}
 	status(t, p.db, j, "pending", 0)
 	attempts := signed("token", "admin", 0)
-	attempts.URL.RawQuery = "view=history&log=attempts"
+	attempts.URL.Path = "/ui/history"
+	attempts.URL.RawQuery = "log=attempts"
 	log := httptest.NewRecorder()
 	h.ServeHTTP(log, attempts)
 	if strings.Count(log.Body.String(), "Timed out") != 2 || strings.Contains(log.Body.String(), "must-not-leak") {
