@@ -1,11 +1,25 @@
 package main
 
 import (
-	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 )
+
+func (s Settings) recipientLabel(d Destination) string {
+	c := byID(s.Channels, d.Channel, func(c Channel) string { return c.ID })
+	connection := c.Name
+	if connection == "" {
+		connection = integrationName(c.Kind)
+	}
+	name := d.Name
+	if name == "" {
+		name = d.Target
+	}
+	if name == "" {
+		name = "Default recipient"
+	}
+	return name + " / " + connection
+}
 
 func (s Settings) editor(view, id string, q url.Values) ([]block, string, []any) {
 	var fields []block
@@ -14,65 +28,8 @@ func (s Settings) editor(view, id string, q url.Values) ([]block, string, []any)
 	choose := func(name, label string, v any, choices ...string) {
 		fields = append(fields, selectField(name, label, v, options(choices...)))
 	}
-	kind := view
+	action := "/action/create/" + view
 	switch view {
-	case "channels":
-		c := byID(s.Channels, id, func(v Channel) string { return v.ID })
-		kind = c.Kind
-		if id == "" {
-			kinds := []string{"telegram", "discord", "smtp", "webhook"}
-			kind = q.Get("kind")
-			if !slices.Contains(kinds, kind) {
-				kind = "telegram"
-			}
-			extra = append(extra, block{"type": "choice", "param": "kind", "value": kind, "options": options(kinds...)})
-		} else {
-			extra = append(extra, note("Leave connection fields blank to keep saved credentials. Replace all connection fields together."))
-		}
-		add("name", "Display name", "text", c.Name)
-		switch kind {
-		case "telegram":
-			add("password", "Bot token", "password", nil)
-		case "discord":
-			add("password", "Discord webhook URL", "password", nil)
-		case "smtp":
-			add("from", "Sender email", "text", c.From)
-			add("subject", "Subject", "text", c.Subject)
-			add("host", "SMTP host", "text", "")
-			add("port", "Port", "number", 587)
-			add("starttls", "Require STARTTLS (off for implicit TLS)", "switch", true)
-			add("username", "SMTP username", "text", "")
-			add("password", "SMTP password", "password", nil)
-		case "webhook":
-			method := c.Method
-			if method == "" {
-				method = "POST"
-			}
-			choose("method", "Method", method, "POST", "PUT", "PATCH", "DELETE")
-			add("password", "HTTPS URL", "password", nil)
-			add("authorization", "Authorization header, including scheme", "password", nil)
-			for i := 1; i <= 3; i++ {
-				add(fmt.Sprint("key", i), fmt.Sprint("Header ", i), "text", "")
-				add(fmt.Sprint("value", i), fmt.Sprint("Secret value ", i), "password", nil)
-			}
-		default:
-			return nil, "", []any{warning("Unsupported channel type.")}
-		}
-	case "destinations":
-		if len(s.Channels) == 0 {
-			return nil, "", []any{link("Create a channel first", "/?view=channels")}
-		}
-		d := byID(s.Destinations, id, func(v Destination) string { return v.ID })
-		var ids []string
-		for _, c := range s.Channels {
-			ids = append(ids, c.ID)
-		}
-		if d.Channel == "" {
-			d.Channel = ids[0]
-		}
-		choose("channel", "Channel", d.Channel, ids...)
-		add("target", "Telegram chat, Discord thread or email address. Leave blank for webhooks.", "text", d.Target)
-		add("topic", "Telegram topic (0 for none)", "number", d.Topic)
 	case "templates":
 		v := byID(s.Templates, id, func(v Template) string { return v.ID })
 		if id == "" {
@@ -83,9 +40,14 @@ func (s Settings) editor(view, id string, q url.Values) ([]block, string, []any)
 		v := byID(s.Policies, id, func(v Policy) string { return v.ID })
 		add("retries", "Retries after initial attempt", "number", v.Retries)
 		add("cooldownSeconds", "Cooldown per recipient (seconds)", "number", v.CooldownSeconds)
+		opts := []block{{"label": "None", "value": ""}}
+		for _, d := range s.Destinations {
+			opts = append(opts, block{"label": s.recipientLabel(d), "value": d.ID})
+		}
+		fields = append(fields, selectField("fallback", "Fallback recipient", v.Fallback, opts))
 	case "rules":
 		if len(s.Destinations) == 0 {
-			return nil, "", []any{link("Create a destination first", "/?view=destinations")}
+			return nil, "", []any{link("Create an integration and recipient first", "/ui/integrations")}
 		}
 		r := byID(s.Rules, id, func(v Rule) string { return v.ID })
 		if id == "" {
@@ -95,8 +57,8 @@ func (s Settings) editor(view, id string, q url.Values) ([]block, string, []any)
 		}
 		add("enabled", "Enabled", "switch", r.Enabled)
 		if id == "" && q.Get("preset") == "failed" {
-			kind = "deployment"
-			extra = append(extra, note("Matches core / deploy.finished v1 when status is failed. Save, then open the rule to preview a sample."))
+			action = "/action/create/deployment"
+			extra = append(extra, note("Matches core / deploy.finished v1 when status is failed."))
 			add("stack", "Stack", "text", "production")
 		} else {
 			add("source", "Source", "text", r.Source)
@@ -109,22 +71,22 @@ func (s Settings) editor(view, id string, q url.Values) ([]block, string, []any)
 			add("filters", "One per line · data.status eq failed · eq, ne, gt, gte, lt, lte, matches, exists, missing", "textarea", formatConditions(r.Conditions))
 		}
 		add("priority", "Priority (highest first)", "number", r.Priority)
-		var dest []string
-		templates, policies := []string{""}, []string{""}
-		for _, v := range s.Destinations {
-			dest = append(dest, v.ID)
+		opts := []block{}
+		for _, d := range s.Destinations {
+			opts = append(opts, block{"label": s.recipientLabel(d), "value": d.ID})
 		}
+		fields = append(fields, selectField("destinations", "Recipients", r.Destinations, opts))
+		templates := []block{{"label": "Default", "value": ""}}
+		policies := []block{{"label": "Default", "value": ""}}
 		for _, v := range s.Templates {
-			templates = append(templates, v.ID)
+			templates = append(templates, block{"label": v.ID, "value": v.ID})
 		}
 		for _, v := range s.Policies {
-			policies = append(policies, v.ID)
+			policies = append(policies, block{"label": v.ID, "value": v.ID})
 		}
-		choose("destinations", "Recipients", r.Destinations, dest...)
-		choose("template", "Template", r.Template, templates...)
-		choose("policy", "Policy", r.Policy, policies...)
+		fields = append(fields, selectField("template", "Template", r.Template, templates), selectField("policy", "Policy", r.Policy, policies))
 	}
-	return fields, kind, extra
+	return fields, action, extra
 }
 
 func (s Settings) rulePreview(id string) []any {
@@ -135,7 +97,7 @@ func (s Settings) rulePreview(id string) []any {
 			e.Data[strings.TrimPrefix(c.Path, "data.")] = c.Value
 		}
 	}
-	blocks := []any{heading("Sample preview · no delivery")}
+	b := []any{heading("Sample preview · no delivery")}
 	seen := map[string]bool{}
 	for _, id := range r.Destinations {
 		d := byID(s.Destinations, id, func(v Destination) string { return v.ID })
@@ -146,10 +108,10 @@ func (s Settings) rulePreview(id string) []any {
 		seen[c.Kind] = true
 		body, err := s.render(r, e, c.Kind)
 		if err != nil {
-			blocks = append(blocks, warning(c.Kind+": template invalid, too long or missing sample fields."))
+			b = append(b, warning("Template invalid, too long or missing sample fields."))
 			continue
 		}
-		blocks = append(blocks, block{"type": "code", "title": c.Kind, "text": body})
+		b = append(b, block{"type": "code", "title": c.Kind, "text": body})
 	}
-	return blocks
+	return b
 }

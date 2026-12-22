@@ -35,45 +35,50 @@ func TestAdminWorkflow(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		result := w.Body.String()
-		if w.Code != status || strings.Contains(result, "private-token") || strings.Contains(result, "channel_") {
-			t.Fatalf("%s HTTP %d", path, w.Code)
+		if w.Code != status || strings.Contains(result, "private-token") || strings.Contains(result, "channel_") && strings.HasPrefix(path, "/ui/notifications") {
+			t.Fatalf("%s HTTP %d: %s", path, w.Code, result)
 		}
 		return result
 	}
-	page := func(query string, want ...string) {
+	page := func(path string, want ...string) {
 		t.Helper()
-		result := request("admin", "/?"+query, "", 200)
+		result := request("admin", path, "", 200)
 		if !json.Valid([]byte(result)) {
 			t.Fatal("invalid UI document")
 		}
 		for _, s := range want {
 			if !strings.Contains(result, s) {
-				t.Fatalf("%s missing %s", query, s)
+				t.Fatalf("%s missing %s: %s", path, s, result)
 			}
 		}
 	}
-	save := func(path, body string) { t.Helper(); request("admin", "/action/save/"+path, body, 200) }
-	for _, path := range []string{"save/telegram", "save/rules/alert", "delete/channels", "test", "resend"} {
+	for _, path := range []string{"create/integrations/telegram", "edit/rules/alert", "delete/integrations", "test", "resend"} {
 		request("operator", "/action/"+path, "{}", 403)
 	}
-	request("viewer", "/?view=channels", "", 403)
-	page("view=channels", "/action/save/telegram")
-	save("telegram", `{"id":"ops","name":"Operations","password":"123:private-token"}`)
-	page("view=channels&channels=ops", "/action/save/telegram/ops")
-	save("telegram/ops", `{"name":"Renamed"}`)
-	save("destinations", `{"id":"team","channel":"ops","target":"-100","topic":42}`)
-	page("view=destinations&destinations=team", "/action/test")
-	save("policies", `{"id":"retry","retries":2,"cooldownSeconds":30}`)
-	page("view=rules&preset=failed", "production", "multiselect", "/action/save/deployment")
-	save("deployment", `{"id":"alert","stack":"production","enabled":true,"destinations":["team"],"policy":"retry"}`)
-	page("view=rules&rules=alert", "Deployment failed", "production / api", "/action/save/rules/alert")
-	page("view=rules", "Available events", "deploy.finished")
+	request("viewer", "/ui/integrations", "", 403)
+	page("/ui/overview", "Event access", "Integrations")
+	page("/ui/integrations?new=connection", "Telegram")
+	request("admin", "/action/create/integrations/telegram", `{"name":"Operations","password":"123:private-token","recipientName":"Team","target":"-100","topic":42}`, 200)
 	cfg, err := pool.store.load(t.Context(), "token")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(cfg.Channels) != 1 || len(cfg.Destinations) != 1 {
+		t.Fatal(cfg)
+	}
+	dest := cfg.Destinations[0].ID
 	if value, err := pool.store.credential(t.Context(), "token", cfg.Channels[0]); err != nil || value != "123:private-token" {
 		t.Fatal("lost credential")
+	}
+	request("admin", "/action/create/policies", `{"id":"retry","retries":2,"cooldownSeconds":30}`, 200)
+	page("/ui/notifications?kind=rules&preset=failed", "production", "multiselect", "/action/create/deployment")
+	body := `{"id":"alert","stack":"production","enabled":true,"destinations":["` + dest + `"],"policy":"retry"}`
+	request("admin", "/action/create/deployment", body, 200)
+	page("/ui/notifications?kind=rules&id=alert", "Sample preview", "/action/edit/rules/alert")
+	page("/ui/notifications?kind=rules", "Available events", "deploy.finished")
+	cfg, err = pool.store.load(t.Context(), "token")
+	if err != nil {
+		t.Fatal(err)
 	}
 	e := Event{Source: "core", Type: "deploy.finished", SchemaVersion: 1, Data: map[string]any{"stack": "production", "status": "failed"}}
 	if len(cfg.matchingRules(e)) != 1 {
@@ -83,17 +88,24 @@ func TestAdminWorkflow(t *testing.T) {
 	if len(cfg.matchingRules(e)) != 0 {
 		t.Fatal("success matched")
 	}
-	request("admin", "/action/delete/channels", `{"id":"ops"}`, 422)
-	save("templates", `{"id":"custom","body":"Failed {{data.service}}"}`)
-	save("rules/alert", `{"enabled":true,"source":"core","event":"deploy.finished","version":1,"filters":"data.status eq failed","destinations":["team"],"template":"custom"}`)
-	page("view=rules&rules=alert", "Failed api")
+	request("admin", "/action/edit/rules/alert", `{"enabled":false,"source":"core","event":"deploy.finished","version":1,"filters":"data.status eq failed","destinations":["`+dest+`"],"policy":"retry"}`, 200)
+	cfg, err = pool.store.load(t.Context(), "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Data["status"] = "failed"
+	if len(cfg.matchingRules(e)) != 0 {
+		t.Fatal("disabled rule matched")
+	}
+	request("admin", "/action/delete/integrations", `{"id":"`+cfg.Channels[0].ID+`"}`, 422)
+	request("admin", "/action/create/templates", `{"id":"custom","body":"Failed {{data.service}}"}`, 200)
 	request("admin", "/action/delete/rules", `{"id":"alert"}`, 200)
 	request("admin", "/action/delete/templates", `{"id":"custom"}`, 200)
-	page("view=history", "No deliveries")
+	page("/ui/history", "No deliveries")
 	core.Lock()
 	core.data["/internal/self"] = []byte(`{"id":"notifications","contract":4,"permissions":{"granted":[]}}`)
 	core.Unlock()
-	page("view=rules", "Approve event:read", "Approve service:read")
+	page("/ui/notifications", "Approve event:read")
 }
 
 func TestConnectionForms(t *testing.T) {
@@ -113,5 +125,16 @@ func TestConnectionForms(t *testing.T) {
 	}
 	if _, err := (adminInput{Authorization: "Bearer private"}).connection("webhook"); err == nil {
 		t.Fatal("partial replacement")
+	}
+}
+
+func TestHistoryRecipientLabels(t *testing.T) {
+	s := Settings{Channels: []Channel{{ID: "channel-id", Name: "Operations", Kind: "telegram"}}, Destinations: []Destination{{ID: "n_generated", Name: "On call", Channel: "channel-id"}}}
+	labels := historyLabels(s)
+	if got := historyRecipient(labels, "n_generated"); got != "On call / Operations" {
+		t.Fatal(got)
+	}
+	if got := historyRecipient(labels, "n_deleted"); got != "Recipient deleted or unavailable" {
+		t.Fatal(got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,7 +132,8 @@ func (p *deliveryPool) testSend(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := p.store.self(ctx, token); err != nil {
+	info, err := p.store.self(ctx, token)
+	if err != nil || !slices.Contains(info.Permissions.Granted, "event:read") {
 		http.Error(w, "Forbidden", 403)
 		return
 	}

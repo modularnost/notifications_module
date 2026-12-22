@@ -11,6 +11,8 @@ import (
 )
 
 type adminInput struct {
+	Fallback                                                                      string
+	Kind, RecipientName                                                           string
 	ID, Name, Password, Host, Username, From, Subject, Authorization, Method      string
 	Key1, Key2, Key3, Value1, Value2, Value3                                      string
 	Port                                                                          uint16
@@ -129,7 +131,7 @@ func removeID[T any](items *[]T, id string, key func(T) string) bool {
 }
 func (s *Settings) remove(section, id string) bool {
 	switch section {
-	case "channels":
+	case "channels", "integrations":
 		return removeID(&s.Channels, id, func(v Channel) string { return v.ID })
 	case "destinations":
 		return removeID(&s.Destinations, id, func(v Destination) string { return v.ID })
@@ -161,26 +163,14 @@ func (s *Settings) apply(kind string, edit bool, in adminInput, secrets map[stri
 		return errInvalid
 	}
 	switch kind {
-	case "telegram", "discord", "smtp", "webhook":
-		prior := byID(s.Channels, id, func(c Channel) string { return c.ID })
-		if edit && prior.Kind != kind || kind == "smtp" && !mailbox(in.From) {
-			return errInvalid
-		}
-		value, err := in.connection(kind)
-		if err != nil || value == "" && prior.Secret == "" {
-			return errInvalid
-		}
-		if value != "" {
-			secrets[id] = value
-		}
-		c := Channel{ID: id, Kind: kind, Name: in.Name, Method: in.Method, From: in.From, Subject: in.Subject}
-		return put(&s.Channels, edit, c, func(c Channel) bool { return c.ID == id })
+	case "integrations":
+		return s.applyIntegration(edit, in, secrets)
 	case "destinations":
 		c := byID(s.Channels, in.Channel, func(c Channel) string { return c.ID })
-		if (c.Kind == "telegram" || c.Kind == "smtp") && in.Target == "" || c.Kind != "telegram" && in.Topic != 0 {
+		if strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || strings.ContainsAny(in.Name, "\r\n\x00") || !recipientFields(c.Kind, in.Target, in.Topic) {
 			return errInvalid
 		}
-		d := Destination{ID: id, Channel: in.Channel, Target: in.Target, Topic: in.Topic}
+		d := Destination{ID: id, Name: in.Name, Channel: in.Channel, Target: in.Target, Topic: in.Topic}
 		return put(&s.Destinations, edit, d, func(d Destination) bool { return d.ID == id })
 	case "templates":
 		if strings.TrimSpace(in.Body) == "" {
@@ -192,6 +182,7 @@ func (s *Settings) apply(kind string, edit bool, in adminInput, secrets map[stri
 		v.ID = id
 		v.Retries = in.Retries
 		v.CooldownSeconds = in.CooldownSeconds
+		v.Fallback = in.Fallback
 		if in.CooldownSeconds > 9223372036 {
 			return errInvalid
 		}
@@ -225,16 +216,21 @@ func (p *poller) change(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", 403)
 		return
 	}
-	if _, err := p.store.self(r.Context(), token); err != nil {
+	info, err := p.store.self(r.Context(), token)
+	if err != nil || !slices.Contains(info.Permissions.Granted, "event:read") {
 		http.Error(w, "Forbidden", 403)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	var in adminInput
 	invalid := func(msg string) {
 		w.WriteHeader(422)
-		json.NewEncoder(w).Encode(block{"error": block{"message": msg, "fields": block{}}})
+		fields := block{}
+		if kind := r.PathValue("kind"); !strings.HasPrefix(r.URL.Path, "/action/delete/") && (kind == "integrations" || kind == "destinations") {
+			fields = integrationFieldErrors(kind, in, strings.HasPrefix(r.URL.Path, "/action/create/"))
+		}
+		json.NewEncoder(w).Encode(block{"error": block{"message": msg, "fields": fields}})
 	}
-	var in adminInput
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxWrite))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
@@ -257,12 +253,44 @@ func (p *poller) change(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		id := r.PathValue("id")
+		if strings.HasPrefix(r.URL.Path, "/action/create/") {
+			if kind == "integrations" || kind == "destinations" {
+				in.ID = ""
+			}
+			if (kind == "integrations" || kind == "destinations") && id == "" {
+				invalid("Select a provider or connection first.")
+				return
+			}
+			if kind == "integrations" && id != "" {
+				in.Kind = id
+			}
+			if kind == "destinations" && id != "" {
+				in.Channel = id
+			}
+			id = ""
+		}
 		if id != "" {
 			in.ID = id
+			if kind == "integrations" {
+				in.Kind = byID(s.Channels, id, func(c Channel) string { return c.ID }).Kind
+			}
+			if kind == "destinations" {
+				in.Channel = byID(s.Destinations, id, func(d Destination) string { return d.ID }).Channel
+			}
+		}
+		if id == "" && in.ID == "" && (kind == "integrations" || kind == "destinations") {
+			in.ID = newIntegrationID()
+		}
+		if kind == "destinations" {
+			in.Kind = byID(s.Channels, in.Channel, func(c Channel) string { return c.ID }).Kind
 		}
 		err = s.apply(kind, id != "", in, secrets)
 		if err != nil {
-			invalid(fmt.Sprintf("Check %s fields, credentials and unique ID.", kind))
+			if kind == "integrations" || kind == "destinations" {
+				invalid("Check the connection and recipient fields.")
+			} else {
+				invalid(fmt.Sprintf("Check %s fields and references.", kind))
+			}
 			return
 		}
 	}
@@ -276,5 +304,12 @@ func (p *poller) change(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	io.WriteString(w, `{"message":"Saved","navigate":{"path":"/"}}`)
+	section := "notifications"
+	switch kind {
+	case "integrations", "destinations", "channels", "telegram", "discord", "smtp", "webhook":
+		section = "integrations"
+	case "templates":
+		section = "templates"
+	}
+	json.NewEncoder(w).Encode(block{"message": "Saved", "navigate": block{"path": "/ui/" + section}})
 }

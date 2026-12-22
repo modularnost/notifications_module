@@ -10,17 +10,32 @@ import (
 	"time"
 )
 
-func (p *poller) attemptPage(ctx context.Context, page int) ([]any, error) {
+func historyRecipient(labels map[string]string, id string) string {
+	if name := labels[id]; name != "" {
+		return name
+	}
+	return "Recipient deleted or unavailable"
+}
+
+func historyLabels(s Settings) map[string]string {
+	labels := make(map[string]string, len(s.Destinations))
+	for _, d := range s.Destinations {
+		labels[d.ID] = s.recipientLabel(d)
+	}
+	return labels
+}
+
+func (p *poller) attemptPage(ctx context.Context, page int, labels map[string]string) ([]any, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT at,event_id,rule_id,destination_id,attempt,state,reason FROM attempts ORDER BY rowid DESC LIMIT 26 OFFSET ?`, page*25)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []block{}
-	b := []any{link("Delivery results", "/?view=history"), heading("Individual attempts")}
+	b := []any{link("Delivery results", "/ui/history"), heading("Individual attempts")}
 	for rows.Next() {
 		if len(items) == 25 {
-			b = append(b, link("Older", "/?view=history&log=attempts&page="+strconv.Itoa(page+1)))
+			b = append(b, link("Older", "/ui/history?log=attempts&page="+strconv.Itoa(page+1)))
 			break
 		}
 		var at, event, attempt int64
@@ -28,17 +43,17 @@ func (p *poller) attemptPage(ctx context.Context, page int) ([]any, error) {
 		if err = rows.Scan(&at, &event, &rule, &dest, &attempt, &state, &reason); err != nil {
 			return nil, err
 		}
-		items = append(items, block{"at": at, "event": event, "target": rule + " / " + dest, "attempt": attempt, "result": state + " · " + reason})
+		items = append(items, block{"at": at, "event": event, "target": rule + " / " + historyRecipient(labels, dest), "attempt": attempt, "result": state + " · " + reason})
 	}
 	b = append(b, block{"type": "table", "columns": []block{{"key": "at", "title": "Time", "type": "time"}, {"key": "event", "title": "Event"}, {"key": "target", "title": "Rule / destination"}, {"key": "attempt", "title": "Attempt"}, {"key": "result", "title": "Result"}}, "rows": items, "empty": "No attempts yet."})
 	if page > 0 {
-		b = append(b, link("Newer", "/?view=history&log=attempts&page="+strconv.Itoa(page-1)))
+		b = append(b, link("Newer", "/ui/history?log=attempts&page="+strconv.Itoa(page-1)))
 	}
 	return b, rows.Err()
 }
 
 // Only expose identifiers, timestamps and controlled outcome labels to UI 2.
-func (p *poller) historyPage(ctx context.Context, page int) ([]any, error) {
+func (p *poller) historyPage(ctx context.Context, page int, labels map[string]string) ([]any, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT event_id,rule_id,destination_id,state,attempts,reason,due,finished
  FROM outbox WHERE state IN ('sent','failed','skipped','retry') ORDER BY max(finished,due) DESC,rowid DESC LIMIT 11 OFFSET ?`, page*10)
 	if err != nil {
@@ -50,7 +65,7 @@ func (p *poller) historyPage(ctx context.Context, page int) ([]any, error) {
 	for rows.Next() {
 		count++
 		if count > 10 {
-			blocks = append(blocks, link("Older", "/?view=history&page="+strconv.Itoa(page+1)))
+			blocks = append(blocks, link("Older", "/ui/history?page="+strconv.Itoa(page+1)))
 			break
 		}
 		var event, attempts, due, finished int64
@@ -61,7 +76,7 @@ func (p *poller) historyPage(ctx context.Context, page int) ([]any, error) {
 		if len(blocks) == 0 {
 			blocks = append(blocks, map[string]any{"type": "heading", "level": 2, "text": "Recent deliveries"})
 		}
-		text := fmt.Sprintf("Event %d · %s / %s · %s · %s · attempts %d", event, rule, dest, state, reason, attempts)
+		text := fmt.Sprintf("Event %d · %s / %s · %s · %s · attempts %d", event, rule, historyRecipient(labels, dest), state, reason, attempts)
 		if finished > 0 {
 			text += " · " + time.UnixMilli(finished).UTC().Format(time.RFC3339)
 		}

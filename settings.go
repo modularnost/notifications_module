@@ -33,6 +33,7 @@ type Channel struct {
 }
 type Destination struct {
 	ID      string `json:"id,omitempty"`
+	Name    string `json:"name,omitempty"`
 	Channel string `json:"channel,omitempty"`
 	Target  string `json:"target,omitempty"`
 	Topic   int64  `json:"topic,omitempty"`

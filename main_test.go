@@ -15,7 +15,7 @@ import (
 )
 
 func signed(token, role string, offset int64) *http.Request {
-	r := httptest.NewRequest("GET", "/", nil)
+	r := httptest.NewRequest("GET", "/ui/overview", nil)
 	ts := time.Now().Unix() + offset
 	mac := hmac.New(sha256.New, []byte(token))
 	fmt.Fprintf(mac, "v1\nalice\n%s\n%d\nnotifications", role, ts)
@@ -40,12 +40,12 @@ func TestManifest(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != 200 || m.Contract != 4 || m.Name != "notifications" || m.Version == "" ||
+	if w.Code != 200 || m.Contract != 4 || m.Name != "Notifications" || m.Version == "" ||
 		!slices.Equal(m.Permissions.Required, []string{"event:read"}) ||
 		!slices.Equal(m.Permissions.Optional, []string{"service:read"}) || len(m.Contributions) != 1 {
 		t.Fatal(w.Body.String())
 	}
-	if nav := m.Contributions[0]; nav.Slot != "nav" || nav.Path != "/" || nav.Role != "admin" {
+	if nav := m.Contributions[0]; nav.Slot != "nav" || nav.Path != "/ui" || nav.Role != "admin" {
 		t.Fatal(nav)
 	}
 }
@@ -55,6 +55,10 @@ func TestAdminAccess(t *testing.T) {
 	var renewed atomic.Bool
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if r.URL.Path == "/internal/settings" {
+			fmt.Fprint(w, "{}")
+			return
+		}
 		if r.Method != "GET" || r.URL.Path != "/internal/self" || r.Header.Get("X-Panel-Module") != "notifications" {
 			t.Error("wrong self request")
 		}
@@ -88,10 +92,10 @@ func TestAdminAccess(t *testing.T) {
 	bad.Header.Set("X-Panel-User", "bob")
 	wrong := signed("old-secret", "admin", 0)
 	wrong.Header.Set("X-Panel-Module", "other")
-	for _, r := range []*http.Request{httptest.NewRequest("GET", "/", nil), bad, wrong, signed("old-secret", "viewer", 0), signed("old-secret", "admin", -120), signed("old-secret", "admin", 120)} {
+	for _, r := range []*http.Request{httptest.NewRequest("GET", "/ui/overview", nil), bad, wrong, signed("old-secret", "viewer", 0), signed("old-secret", "admin", -120), signed("old-secret", "admin", 120)} {
 		check(r, 403, "")
 	}
-	check(httptest.NewRequest("POST", "/", nil), 405, "")
+	check(httptest.NewRequest("POST", "/ui/overview", nil), 405, "")
 	if calls.Load() != 0 {
 		t.Fatal("invalid signatures reached core")
 	}
