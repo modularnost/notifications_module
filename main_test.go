@@ -40,7 +40,7 @@ func TestManifest(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != 200 || m.Contract != 4 || m.Name != "Notifications" || m.Version == "" ||
+	if w.Code != 200 || m.Contract != 4 || m.Name != "notifications" || m.Version == "" ||
 		!slices.Equal(m.Permissions.Required, []string{"event:read"}) ||
 		!slices.Equal(m.Permissions.Optional, []string{"service:read"}) || len(m.Contributions) != 1 {
 		t.Fatal(w.Body.String())

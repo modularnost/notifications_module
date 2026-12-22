@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const manifest = `{"contract":4,"name":"Notifications","version":"0.1.0","permissions":{"required":["event:read"],"optional":["service:read"]},"contributions":[{"slot":"nav","title":"Notifications","path":"/ui","role":"admin"}]}`
+const manifest = `{"contract":4,"name":"notifications","version":"0.1.0","permissions":{"required":["event:read"],"optional":["service:read"]},"contributions":[{"slot":"nav","title":"Notifications","path":"/ui","role":"admin"}]}`
 
 type selfInfo struct {
 	ID          string `json:"id"`
